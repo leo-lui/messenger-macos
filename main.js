@@ -127,13 +127,21 @@ if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('disable-gpu-sandbox');
 }
 
-// Chrome-like User Agent (no "Electron" string) - use latest Chrome version
-const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+// Match the embedded Chromium version (no "Electron" string)
+const CHROME_VERSION = process.versions.chrome || '122.0.0.0';
+const CHROME_MAJOR = CHROME_VERSION.split('.')[0];
+const USER_AGENT = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
 app.userAgentFallback = USER_AGENT;
 
-// Hide Electron from detection
+// Hide Electron from detection (do not disable VizDisplayCompositor — blanks window on macOS 26+)
 app.commandLine.appendSwitch('disable-web-security');
-app.commandLine.appendSwitch('disable-features', 'VizDisplayCompositor');
+
+// One process per profile — avoids LOCK / quota DB errors on shared session data
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+  process.exit(0);
+}
 
 let mainWindow;
 let unreadCount = 0;
@@ -152,8 +160,7 @@ function createWindow() {
     minHeight: 500,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
-    vibrancy: 'sidebar',
-    visualEffectState: 'active',
+    backgroundColor: '#f2f4f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -165,10 +172,26 @@ function createWindow() {
       experimentalFeatures: true,
     },
     icon: path.join(__dirname, 'assets', 'icon.png'),
-    show: false,
+    show: true,
   });
 
   mainWindow.webContents.setUserAgent(USER_AGENT);
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      console.error('[did-fail-load]', errorCode, errorDescription, validatedURL);
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    console.error('[render-process-gone]', details);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      dialog.showErrorBox(
+        'Messenger crashed',
+        `The page renderer stopped (${details.reason}). Try quitting and reopening the app.`
+      );
+    }
+  });
 
   // Set additional headers to look more like a real browser and bypass detection
   mainWindow.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -178,7 +201,7 @@ function createWindow() {
     
     // Add convincing browser headers
     details.requestHeaders['User-Agent'] = USER_AGENT;
-    details.requestHeaders['sec-ch-ua'] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"';
+    details.requestHeaders['sec-ch-ua'] = `"Not_A Brand";v="8", "Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}"`;
     details.requestHeaders['sec-ch-ua-mobile'] = '?0';
     details.requestHeaders['sec-ch-ua-platform'] = '"macOS"';
     details.requestHeaders['sec-fetch-dest'] = 'document';
@@ -234,9 +257,15 @@ function createWindow() {
     `);
   });
 
+  const revealWindow = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  };
+
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    
+    revealWindow();
+
     // Auto-open DevTools only when explicitly requested
     if (process.argv.includes('--devtools')) {
       setTimeout(() => {
@@ -250,6 +279,10 @@ function createWindow() {
     const ses = mainWindow.webContents.session;
     console.log('Session partition:', ses.partition);
     console.log('Session path:', ses.getStoragePath?.());
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    revealWindow();
   });
 
   // target=_blank / window.open → new window (or system browser for external links)
@@ -352,6 +385,14 @@ function createMenu() {
   const menu = Menu.buildFromTemplate(template);
   Menu.setApplicationMenu(menu);
 }
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
 
 app.whenReady().then(() => {
   const persistentSession = session.fromPartition('persist:messenger');
