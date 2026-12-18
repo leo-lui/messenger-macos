@@ -4,6 +4,7 @@ const { execSync } = require('child_process');
 
 const electronPath = path.join(__dirname, 'node_modules/electron/dist/Electron.app');
 const outputPath = path.join(__dirname, 'dist/Messenger.app');
+const appVersion = require('./package.json').version;
 
 console.log('🔨 Building Messenger.app using direct Electron copy...');
 
@@ -28,6 +29,9 @@ fs.mkdirSync(appDir, { recursive: true });
 console.log('📄 Copying app files...');
 fs.copyFileSync(path.join(__dirname, 'main.js'), path.join(appDir, 'main.js'));
 fs.copyFileSync(path.join(__dirname, 'package.json'), path.join(appDir, 'package.json'));
+for (const filename of ['url-utils.js', 'version-utils.js']) {
+  fs.copyFileSync(path.join(__dirname, filename), path.join(appDir, filename));
+}
 
 // Copy preload.js if it exists
 const preloadPath = path.join(__dirname, 'preload.js');
@@ -64,6 +68,9 @@ if (fs.existsSync(infoPlistPath)) {
   plist = plist.replace(/<key>CFBundleName<\/key>\s*<string>.*?<\/string>/, '<key>CFBundleName</key>\n\t<string>Messenger</string>');
   plist = plist.replace(/<key>CFBundleDisplayName<\/key>\s*<string>.*?<\/string>/, '<key>CFBundleDisplayName</key>\n\t<string>Messenger</string>');
   plist = plist.replace(/<key>CFBundleIdentifier<\/key>\s*<string>.*?<\/string>/, '<key>CFBundleIdentifier</key>\n\t<string>com.leo.messenger-desktop</string>');
+  plist = plist.replace(/<key>CFBundleShortVersionString<\/key>\s*<string>.*?<\/string>/, `<key>CFBundleShortVersionString</key>\n\t<string>${appVersion}</string>`);
+  plist = plist.replace(/<key>CFBundleVersion<\/key>\s*<string>.*?<\/string>/, `<key>CFBundleVersion</key>\n\t<string>${appVersion}</string>`);
+  plist = plist.replace(/<key>LSApplicationCategoryType<\/key>\s*<string>.*?<\/string>/, '<key>LSApplicationCategoryType</key>\n\t<string>public.app-category.social-networking</string>');
   plist = plist.replace(/<key>CFBundleIconFile<\/key>\s*<string>.*?<\/string>/, '<key>CFBundleIconFile</key>\n\t<string>electron</string>');
   fs.writeFileSync(infoPlistPath, plist);
 }
@@ -105,10 +112,11 @@ try {
   execSync(`codesign --verify --deep --strict "${outputPath}"`, { stdio: 'inherit' });
   console.log('✅ Code signature OK');
 } catch (e) {
-  console.warn('⚠️  codesign failed — other Macs may need: xattr -cr /path/to/Messenger.app');
-  console.warn(String(e.message || e));
+  console.error('❌ Code signing or verification failed.');
+  console.error(String(e.message || e));
+  process.exit(1);
 }
 
 console.log('✅ Build complete: dist/Messenger.app');
 console.log('📱 Run: npm run install-app');
-console.log('ℹ️  Apple Silicon (arm64) build. Other Macs: xattr -cr /path/to/Messenger.app');
+console.log(`ℹ️  Local ${process.arch} build. This ad-hoc signed app is not notarized for public distribution.`);

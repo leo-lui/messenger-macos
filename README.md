@@ -6,12 +6,13 @@ A lightweight macOS wrapper for Facebook Messenger web app with persistent login
 
 - 🔐 **Persistent Login** - Stay logged in after quitting the app (no password needed on restart!)
 - 🖥️ Native macOS window with traffic light buttons and hidden title bar
-- 🔔 Dock badge for unread message count
 - ⌨️ Keyboard shortcuts for common actions
 - 🪟 Window position remembered between sessions
 - 🎨 Custom styling to hide annoying "download app" prompts and fix layout issues
-- 🔗 **Links open in a new window** - Facebook/Messenger links open in a new app window; other links open in your default browser
-- 🖱️ **Native right-click menu** - Open/copy links, open images, cut/copy/paste, and search selected text
+- 🔗 **Safe link handling** - Facebook/Messenger links stay in the app; safe external links open in your default browser
+- 🖱️ **Native right-click menu** - Open/copy links, cut/copy/paste, and search selected text
+- 🖼️ **Add Image to Photos** - Import a right-clicked image directly into macOS Photos
+- 🔄 **GitHub update checks** - Check manually or receive a notification when a new release is available
 - 📱 Single instance (clicking dock icon brings existing window to front)
 - 🎯 Optimized layout - no unwanted scrollbars, proper window sizing
 
@@ -47,14 +48,18 @@ npm run build
 npm run install-app
 ```
 
-This copies `dist/Messenger.app` to `~/Applications/Messenger.app` and clears quarantine attributes.
+This verifies and copies `dist/Messenger.app` to `~/Applications/Messenger.app` using a staged, atomic replacement. To install into `/Applications` instead:
+
+```bash
+MESSENGER_INSTALL_PATH=/Applications/Messenger.app npm run install-app
+```
 
 **Option 2: Install from .app directly**
 
 1. Copy `dist/Messenger.app` to your Applications folder (`~/Applications` or `/Applications`)
 2. Open it from Applications
 
-**Note:** Since the app isn't code-signed, macOS may show a security warning. To open it:
+**Note:** The app is ad-hoc signed but is not Developer ID signed or notarized, so macOS may show a security warning. To open it:
 
 - Right-click the app → "Open" → Click "Open" in the security dialog
 - Or go to System Settings → Privacy & Security → Allow the app
@@ -68,9 +73,32 @@ After the first launch, it will open normally like any other app!
 | Click a Messenger/Facebook link | Opens in a **new app window** |
 | Click an external link | Opens in your **default browser** |
 | Right-click a link | **Open Link in New Window** / **Copy Link** |
-| Right-click an image | **Open Image in New Window** / **Copy Image Address** |
+| Right-click an image | **Add Image to Photos** / **Open Image in New Window** / **Copy Image Address** |
 | Right-click selected text | **Copy**, **Search Google**, etc. |
 | Right-click in a text field | **Cut** / **Copy** / **Paste** / **Select All** |
+
+## Updates
+
+Choose **Messenger → Check for Updates…** to check the latest stable GitHub release. Messenger also checks in the background 15 seconds after launch and then every six hours.
+
+When a newer version is available, choose **Download Update** to open the macOS ZIP from GitHub Releases. The app does not silently replace itself: quit Messenger, replace the old `.app` with the new one, and reopen it. Your Messenger session is stored separately and is preserved.
+
+Drafts and prereleases are ignored. New releases include an architecture-specific asset such as `Messenger-<version>-macOS-arm64.zip`; older `Messenger-<version>-macOS.zip` assets are also supported.
+
+### Publishing a release
+
+After committing your changes:
+
+```bash
+npm version patch
+npm run release
+git push --follow-tags
+gh release create "v$(node -p "require('./package.json').version")" \
+  release-assets/*.dmg release-assets/*.zip release-assets/*.sha256 \
+  --generate-notes
+```
+
+`npm run release` builds the app and creates the DMG, ZIP, and SHA-256 checksums in `release-assets/`.
 
 ## App Icon
 
@@ -117,13 +145,12 @@ Or you can use any image and convert it with online tools like [cloudconvert](ht
 
 | Shortcut | Action |
 |----------|--------|
-| `Cmd + N` | New chat |
-| `Cmd + ,` | Settings |
-| `Cmd + F` | Search |
+| `Cmd + F` | Focus Messenger search |
 | `Cmd + R` | Reload page (keeps login session) |
-| `Cmd + Shift + R` | Reload styles only (keeps login session) |
+| `Cmd + Shift + R` | Force reload page and styles |
 | `Cmd + Q` | Quit |
 | `Cmd + +/-` | Zoom in/out |
+| `Cmd + Option + I` | Toggle developer tools |
 
 ## Session Persistence
 
@@ -147,8 +174,8 @@ The app uses Electron's persistent session storage to keep you logged in between
 
 Edit `styles.css` to customize the appearance of the Messenger interface. After making changes:
 
-- Press `Cmd + Shift + R` to reload styles without losing your login session
-- Or press `Cmd + R` to reload the entire page (session will still be preserved)
+- Press `Cmd + Shift + R` to force reload the page and styles
+- Or press `Cmd + R` to reload normally (your login session is preserved either way)
 
 ## Troubleshooting
 

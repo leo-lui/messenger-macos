@@ -1,16 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
-
-// Expose protected methods that allow the renderer process to use
-// the ipcRenderer without exposing the entire object
-contextBridge.exposeInMainWorld('messengerApp', {
-  // Platform info
-  platform: process.platform,
-  
-  // Notification handling
-  showNotification: (title, body) => {
-    new Notification(title, { body });
-  }
-});
+const { ipcRenderer } = require('electron');
 
 function closestHref(el) {
   let node = el;
@@ -33,20 +21,34 @@ function closestHref(el) {
 function closestImageSrc(el) {
   let node = el;
   while (node && node !== document.documentElement) {
-    if (node.tagName === 'IMG' && node.src) return node.src;
-    if (node.tagName === 'VIDEO' && (node.currentSrc || node.src || node.poster)) {
-      return node.currentSrc || node.src || node.poster;
+    if (node.tagName === 'IMG' && (node.currentSrc || node.src)) {
+      return node.currentSrc || node.src;
     }
     node = node.parentElement;
   }
   return '';
 }
 
-function isEditable(el) {
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  const tag = (el.tagName || '').toLowerCase();
-  return tag === 'input' || tag === 'textarea' || el.getAttribute?.('role') === 'textbox';
+function closestEditable(el) {
+  let node = el;
+  while (node && node !== document.documentElement) {
+    if (node.isContentEditable) return node;
+    const tag = (node.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || node.getAttribute?.('role') === 'textbox') {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function getSelectionText(editable) {
+  if (editable && ['input', 'textarea'].includes(editable.tagName.toLowerCase())) {
+    if (typeof editable.selectionStart === 'number' && typeof editable.selectionEnd === 'number') {
+      return editable.value.slice(editable.selectionStart, editable.selectionEnd);
+    }
+  }
+  return (window.getSelection && String(window.getSelection())) || '';
 }
 
 // Facebook cancels Chromium's context menu, so Electron's context-menu
@@ -54,16 +56,19 @@ function isEditable(el) {
 window.addEventListener(
   'contextmenu',
   (e) => {
+    if (!e.isTrusted) return;
+
     // Don't steal the drag title bar
     if (e.target && e.target.id === 'electron-drag-bar') return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
 
-    const selectionText = (window.getSelection && String(window.getSelection())) || '';
+    const editableElement = closestEditable(e.target);
+    const selectionText = getSelectionText(editableElement);
     const linkURL = closestHref(e.target);
     const srcURL = closestImageSrc(e.target);
-    const editable = isEditable(e.target);
+    const editable = Boolean(editableElement);
 
     ipcRenderer.send('show-context-menu', {
       x: e.clientX,
@@ -71,7 +76,7 @@ window.addEventListener(
       linkURL,
       srcURL,
       hasImageContents: Boolean(srcURL),
-      selectionText: selectionText.trim(),
+      selectionText,
       isEditable: editable,
       editFlags: {
         canCut: editable && selectionText.length > 0,

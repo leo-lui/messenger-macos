@@ -1,84 +1,100 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const version = require('./package.json').version;
+const architecture = process.arch;
 const appPath = path.join(__dirname, 'dist/Messenger.app');
 const releasePath = path.join(__dirname, 'release-assets');
-const dmgPath = path.join(releasePath, `Messenger-${version}-macOS.dmg`);
+const artifactBase = `Messenger-${version}-macOS-${architecture}`;
+const dmgPath = path.join(releasePath, `${artifactBase}.dmg`);
+const zipPath = path.join(releasePath, `${artifactBase}.zip`);
 
-console.log(`🚀 Creating release for version ${version}...`);
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { stdio: 'inherit', ...options });
+}
 
-// Clean and create release directory
+function reportFailure(label, error) {
+  process.exitCode = 1;
+  console.error(`❌ ${label}: ${error.message}`);
+}
+
+console.log(`🚀 Creating ${architecture} release for version ${version}...`);
+
+// Validate before deleting any previously generated release assets.
+if (!fs.existsSync(appPath) || !fs.existsSync(path.join(appPath, 'Contents/MacOS/Electron'))) {
+  console.error('❌ Messenger.app not found or incomplete. Run npm run build first.');
+  process.exit(1);
+}
+
+try {
+  run('codesign', ['--verify', '--deep', '--strict', appPath]);
+} catch (error) {
+  reportFailure('The app signature is invalid; release assets were not changed', error);
+  process.exit(1);
+}
+
 if (fs.existsSync(releasePath)) {
   fs.rmSync(releasePath, { recursive: true, force: true });
 }
 fs.mkdirSync(releasePath, { recursive: true });
 
-// Check if app exists
-if (!fs.existsSync(appPath)) {
-  console.error('❌ Messenger.app not found. Run npm run build first.');
-  process.exit(1);
-}
-
-// Strip any quarantine attrs before packaging
 try {
-  execSync(`xattr -cr "${appPath}"`);
-} catch (e) {
-  // ignore
+  run('xattr', ['-cr', appPath]);
+} catch {
+  // Quarantine attributes are optional on a local build.
 }
 
 console.log('📦 Creating DMG installer...');
-
-// Create temporary DMG directory
 const tempDmgDir = path.join(releasePath, 'dmg-temp');
-fs.mkdirSync(tempDmgDir, { recursive: true });
-
-// Copy app to temp directory (preserve symlinks)
-execSync(`ditto "${appPath}" "${path.join(tempDmgDir, 'Messenger.app')}"`);
-execSync(`xattr -cr "${path.join(tempDmgDir, 'Messenger.app')}"`);
-
-// Create Applications symlink for easy installation
-execSync(`ln -s /Applications "${tempDmgDir}/Applications"`);
-
-// Create DMG
-const dmgName = `Messenger-${version}-macOS`;
+const stagedAppPath = path.join(tempDmgDir, 'Messenger.app');
 try {
-  execSync(`hdiutil create -volname "${dmgName}" -srcfolder "${tempDmgDir}" -ov -format UDZO "${dmgPath}"`);
+  fs.mkdirSync(tempDmgDir, { recursive: true });
+  run('ditto', [appPath, stagedAppPath]);
+  run('xattr', ['-cr', stagedAppPath]);
+  fs.symlinkSync('/Applications', path.join(tempDmgDir, 'Applications'), 'dir');
+  run('hdiutil', [
+    'create',
+    '-volname', artifactBase,
+    '-srcfolder', tempDmgDir,
+    '-ov',
+    '-format', 'UDZO',
+    dmgPath,
+  ]);
   console.log(`✅ DMG created: ${dmgPath}`);
 } catch (error) {
-  console.error('❌ Failed to create DMG:', error.message);
+  reportFailure('Failed to create DMG', error);
+} finally {
+  fs.rmSync(tempDmgDir, { recursive: true, force: true });
 }
 
-// Always create a ZIP that preserves symlinks (zip -y / ditto)
 console.log('📦 Creating ZIP...');
-const zipPath = path.join(releasePath, `Messenger-${version}-macOS.zip`);
 try {
-  // ditto keeps macOS resource forks + symlinks correctly for .app bundles
-  execSync(`ditto -c -k --sequesterRsrc --keepParent "${appPath}" "${zipPath}"`);
+  run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zipPath]);
   console.log(`✅ ZIP created: ${zipPath}`);
 } catch (error) {
-  console.error('❌ Failed to create ZIP:', error.message);
-  execSync(`cd "${path.dirname(appPath)}" && zip -ry "${zipPath}" "$(basename "${appPath}")"`);
-  console.log(`✅ ZIP created (fallback): ${zipPath}`);
+  reportFailure('Failed to create ZIP', error);
 }
 
-// Clean up temp directory
-fs.rmSync(tempDmgDir, { recursive: true, force: true });
-
-// Create checksums
 console.log('🔐 Creating checksums...');
-const files = fs.readdirSync(releasePath).filter(f => f.endsWith('.dmg') || f.endsWith('.zip'));
-files.forEach(file => {
+const artifacts = fs.readdirSync(releasePath)
+  .filter((file) => file.endsWith('.dmg') || file.endsWith('.zip'));
+for (const file of artifacts) {
   const filePath = path.join(releasePath, file);
-  const checksum = execSync(`shasum -a 256 "${filePath}"`).toString().trim();
-  fs.writeFileSync(filePath + '.sha256', checksum);
-  console.log(`   ${file}: ${checksum.split(' ')[0]}`);
-});
+  const digest = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  fs.writeFileSync(`${filePath}.sha256`, `${digest}  ${file}\n`);
+  console.log(`   ${file}: ${digest}`);
+}
 
-console.log('🎉 Release assets ready!');
-console.log(`📂 Location: ${releasePath}`);
-fs.readdirSync(releasePath).forEach(file => {
-  const stats = fs.statSync(path.join(releasePath, file));
-  console.log(`   ${file} (${(stats.size / 1024 / 1024).toFixed(1)} MB)`);
-});
+if (process.exitCode) {
+  console.error('⚠️  Release generation completed with errors. Fix them before publishing.');
+} else {
+  console.log('🎉 Release assets ready!');
+  console.log(`📂 Location: ${releasePath}`);
+  console.log('⚠️  Ad-hoc signed apps are not Developer ID signed or notarized.');
+  for (const file of fs.readdirSync(releasePath)) {
+    const stats = fs.statSync(path.join(releasePath, file));
+    console.log(`   ${file} (${(stats.size / 1024 / 1024).toFixed(1)} MB)`);
+  }
+}
